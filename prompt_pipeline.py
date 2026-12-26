@@ -2,8 +2,8 @@
 Prompt Pipeline
 ===============
 Reads article assignments from Excel and generates two prompts:
-1) Claude prompt to create a structure guideline
-2) Gemini prompt to draft the article using the Claude guideline
+1) Gemini prompt to create an outline
+2) Claude prompt to draft the article using the outline
 
 Usage:
     python prompt_pipeline.py
@@ -16,6 +16,7 @@ import os
 import sys
 from datetime import datetime
 import subprocess
+import shutil
 import json
 import urllib.request
 import urllib.error
@@ -31,7 +32,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 EXCEL_FILE = "Blog Keyword List for Chat4Data & Octoparse.xlsx"
 OUTPUT_DIR = "output/prompts"
 HEADER_ROW = 2
-GEMINI_CMD = ["npx", "-y", "@google/gemini-cli"]
+GEMINI_CMD = [shutil.which("npx") or "npx", "-y", "@google/gemini-cli"]
 GEMINI_TIMEOUT = 600
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -667,7 +668,7 @@ def read_guideline_from_file(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             return f.read().strip()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         print(f"ERROR: Could not read guideline file: {exc}")
         return ""
 
@@ -708,12 +709,16 @@ def call_gemini(prompt):
         stdout, stderr = process.communicate(input=prompt, timeout=GEMINI_TIMEOUT)
     except subprocess.TimeoutExpired:
         process.kill()
+        process.wait()
         print("ERROR: Gemini CLI timed out.")
         return None
     except FileNotFoundError:
         print("ERROR: npx/Gemini CLI not found. Make sure Node.js is installed.")
         return None
 
+    if process.returncode:
+        print(f"ERROR: Gemini CLI exited with code {process.returncode}.")
+        return None
     output = stdout.strip()
     if not output:
         print("ERROR: Empty response from Gemini CLI.")
@@ -811,13 +816,13 @@ def main():
     parser.add_argument("--row", type=int, help="Excel row number to process")
     parser.add_argument("--company", choices=["octoparse", "chat4data"])
     parser.add_argument("--author", default="Lazar", help="Filter rows by author")
-    parser.add_argument("--guideline-file", help="Path to Claude guideline text file")
+    parser.add_argument("--guideline-file", help="Use this outline in the article prompt, even when also running Gemini")
     parser.add_argument("--min-words", type=int, default=1500)
     parser.add_argument("--max-words", type=int, default=3000)
     parser.add_argument(
         "--run-gemini",
         action="store_true",
-        help="Send the Gemini outline prompt to Gemini CLI and save the outline",
+        help="Generate and save the outline with Gemini CLI before building the Claude prompt",
     )
     args = parser.parse_args()
 
@@ -906,6 +911,18 @@ def main():
     guideline_text = ""
     if args.guideline_file:
         guideline_text = read_guideline_from_file(args.guideline_file)
+        if not guideline_text:
+            parser.error("The supplied outline must be a readable, non-empty UTF-8 file.")
+
+    if args.run_gemini:
+        outline = call_gemini(gemini_outline_prompt)
+        if not outline:
+            sys.exit(1)
+        outline_path = os.path.join(OUTPUT_DIR, f"{base_name}_gemini_outline.md")
+        save_text(outline_path, outline)
+        print(f"Saved Gemini outline: {outline_path}")
+        guideline_text = guideline_text or outline
+
     if not guideline_text:
         guideline_text = read_guideline_from_stdin()
 
@@ -917,13 +934,6 @@ def main():
     claude_prompt_path = os.path.join(OUTPUT_DIR, f"{base_name}_claude_article_prompt.txt")
     save_text(claude_prompt_path, claude_article_prompt)
     print(f"Saved Claude article prompt: {claude_prompt_path}")
-
-    if args.run_gemini:
-        outline = call_gemini(gemini_outline_prompt)
-        if outline:
-            outline_path = os.path.join(OUTPUT_DIR, f"{base_name}_gemini_outline.md")
-            save_text(outline_path, outline)
-            print(f"Saved Gemini outline: {outline_path}")
 
 
 if __name__ == "__main__":

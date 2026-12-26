@@ -11,6 +11,7 @@ Usage:
 
 import openpyxl
 import subprocess
+import shutil
 import os
 import sys
 import re
@@ -36,7 +37,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 EXCEL_FILE = 'Blog Keyword List for Chat4Data & Octoparse.xlsx'
 OUTPUT_DIR = 'output'
 HEADER_ROW = 2
-GEMINI_CMD = ['npx', '-y', '@google/gemini-cli']
+GEMINI_CMD = [shutil.which('npx') or 'npx', '-y', '@google/gemini-cli']
 GEMINI_TIMEOUT = 600  # 10 minutes max per call
 
 COMPANIES = {
@@ -445,6 +446,7 @@ def call_gemini(prompt, stage_label=''):
         stdout, stderr = process.communicate(input=prompt, timeout=GEMINI_TIMEOUT)
     except subprocess.TimeoutExpired:
         process.kill()
+        process.wait()
         print('  ✗ ERROR: Gemini CLI timed out after 10 minutes.')
         return None
     except FileNotFoundError:
@@ -453,7 +455,9 @@ def call_gemini(prompt, stage_label=''):
 
     elapsed = (datetime.now() - start).total_seconds()
 
-    # Clean up the output — remove Gemini CLI status messages
+    if process.returncode:
+        print(f"ERROR: Gemini CLI exited with code {process.returncode}.")
+        return None
     output = stdout.strip()
 
     if not output:
